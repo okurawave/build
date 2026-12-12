@@ -1,0 +1,77 @@
+name: Build Dangerous-Strata for Lunar Lake
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 360
+
+    env:
+      SHAPE: q4_lite
+      STRATA_KEEP_SYMBOLS: "0"
+
+    steps:
+      - name: Checkout Dangerous-Strata
+        uses: actions/checkout@v4
+        with:
+          repository: persano/Dangerous-Strata
+          ref: bleeding-edge
+          submodules: recursive
+          path: strata
+
+      - name: Checkout Intel oneAPI CI
+        uses: actions/checkout@v4
+        with:
+          repository: oneapi-src/oneapi-ci
+          path: oneapi-ci
+
+      - name: Install Intel oneAPI
+        shell: cmd
+        working-directory: oneapi-ci
+        run: |
+          call scripts\install_windows.bat https://registrationcenter-download.intel.com/akdlm/IRC_NAS/728c4418-1b40-47a9-ad51-31530fb27c94/intel-oneapi-toolkit-2026.2.0.661_offline.exe intel.oneapi.win.cpp-dpcpp-common
+
+      - name: Build and package
+        shell: pwsh
+        working-directory: strata
+        run: |
+          $oneapi = "C:\Program Files (x86)\Intel\oneAPI"
+
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+
+          $vs = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+
+          $vcvars = Join-Path $vs "VC\Auxiliary\Build\vcvars64.bat"
+
+          if (!(Test-Path "$oneapi\setvars.bat")) {
+            throw "oneAPI environment not found"
+          }
+
+          if (!(Test-Path $vcvars)) {
+            throw "Visual Studio environment not found"
+          }
+
+          python tools/packaging/build_sycl_windows.py `
+            --oneapi "$oneapi" `
+            --vcvars "$vcvars" `
+            --aot lnl `
+            --jobs 2 `
+            --extra-cmake=-DSTRATA_SYCL_NO_ONEMKL=ON `
+            --out dist
+
+          if ($LASTEXITCODE -ne 0) {
+            exit $LASTEXITCODE
+          }
+
+      - name: Upload engine
+        uses: actions/upload-artifact@v4
+        with:
+          name: Dangerous-Strata-LunarLake
+          path: strata/dist/
+          if-no-files-found: error
+          retention-days: 7
